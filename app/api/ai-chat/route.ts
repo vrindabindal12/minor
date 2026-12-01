@@ -1,5 +1,11 @@
 import { GoogleGenAI } from "@google/genai";
 import { isAuthenticated } from "@/lib/auth-server";
+import { analyzeTextML } from "@/lib/local-ml";
+import {
+  formatMLAndRAGContext,
+  retrieveTherapyRAG,
+  saveUserTurnMemory,
+} from "@/lib/rag-server";
 
 export const runtime = "nodejs";
 
@@ -97,13 +103,34 @@ export async function POST(request: Request) {
     return Response.json({ error: "At least one message is required" }, { status: 400 });
   }
 
+  const lastUserMessage =
+    [...contents].reverse().find((m) => m.role === "user")?.parts?.[0]?.text ?? "";
+
   try {
+    // 1. Local ONNX Deep Learning: emotion, sentiment, crisis risk & 384-dim embedding
+    const ml = await analyzeTextML(lastUserMessage);
+
+    // 2. Convex Vector RAG: retrieve relevant CBT/grounding knowledge & user's past memories
+    const rag = await retrieveTherapyRAG({
+      queryText: lastUserMessage,
+      queryEmbedding: ml.embedding,
+      knowledgeLimit: 2,
+      memoryLimit: 3,
+    });
+
+    const systemInstruction = [
+      buildSystemPrompt(body.counsellor, body.profile),
+      formatMLAndRAGContext(ml, rag),
+    ]
+      .filter(Boolean)
+      .join("\n\n");
+
     const ai = new GoogleGenAI({ apiKey });
     const response = await ai.models.generateContent({
       model: process.env.GOOGLE_CHAT_MODEL || "gemini-2.5-flash",
       contents,
       config: {
-        systemInstruction: buildSystemPrompt(body.counsellor, body.profile),
+        systemInstruction,
         temperature: 0.7,
         topP: 0.95,
         maxOutputTokens: 360,
@@ -115,7 +142,31 @@ export async function POST(request: Request) {
       return Response.json({ error: "The model returned an empty response" }, { status: 502 });
     }
 
-    return Response.json({ text });
+    // Persist meaningful turns to Convex vector memory for future sessions
+    void saveUserTurnMemory({
+      counsellorSlug: body.counsellor?.slug || "general",
+      source: "chat",
+      userText: lastUserMessage,
+      emotion: ml.emotion,
+      embedding: ml.embedding,
+    });
+
+    return Response.json({
+      text,
+      mlInsights: {
+        emotion: ml.emotion,
+        emotionScore: ml.emotionScore,
+        sentiment: ml.sentimentLabel,
+        isDistress: ml.isDistress,
+        isCrisis: ml.isCrisis,
+        engine: ml.modelInfo.engine,
+      },
+      ragContext: {
+        source: rag.source,
+        memoriesUsed: rag.memories.length,
+        knowledgeTitles: rag.knowledge.map((k) => k.title),
+      },
+    });
   } catch (error) {
     console.error("AI chat failed", error);
     return Response.json(

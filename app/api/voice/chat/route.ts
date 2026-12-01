@@ -1,5 +1,11 @@
 import { NextResponse } from "next/server";
 import { GoogleGenAI } from "@google/genai";
+import { analyzeTextML } from "@/lib/local-ml";
+import {
+    formatMLAndRAGContext,
+    retrieveTherapyRAG,
+    saveUserTurnMemory,
+} from "@/lib/rag-server";
 
 export const dynamic = "force-dynamic";
 
@@ -148,7 +154,47 @@ export async function POST(req: Request) {
     const counsellor: Counsellor | null = body.counsellor ?? null;
     const profile: UserProfile | null = body.profile ?? null;
     const messages: ChatMessage[] = Array.isArray(body.messages) ? body.messages : [];
-    const systemPrompt = buildSystemPrompt(counsellor, profile);
+    const baseSystemPrompt = buildSystemPrompt(counsellor, profile);
+
+    const lastUserMessage =
+        [...messages]
+            .reverse()
+            .find((m) => m.role === "user" && typeof m.content === "string" && m.content.trim().length > 0)
+            ?.content.trim() ?? "";
+
+    let systemPrompt = baseSystemPrompt;
+    let mlSummary: Record<string, unknown> | undefined;
+    let ragSummary: Record<string, unknown> | undefined;
+
+    if (lastUserMessage && !lastUserMessage.startsWith("Greet the client")) {
+        const ml = await analyzeTextML(lastUserMessage);
+        const rag = await retrieveTherapyRAG({
+            queryText: lastUserMessage,
+            queryEmbedding: ml.embedding,
+            knowledgeLimit: 2,
+            memoryLimit: 2,
+        });
+        systemPrompt = [baseSystemPrompt, formatMLAndRAGContext(ml, rag)].filter(Boolean).join("\n\n");
+        mlSummary = {
+            emotion: ml.emotion,
+            emotionScore: ml.emotionScore,
+            sentiment: ml.sentimentLabel,
+            isCrisis: ml.isCrisis,
+            engine: ml.modelInfo.engine,
+        };
+        ragSummary = {
+            source: rag.source,
+            memoriesUsed: rag.memories.length,
+            knowledgeTitles: rag.knowledge.map((k) => k.title),
+        };
+        void saveUserTurnMemory({
+            counsellorSlug: counsellor?.slug || "general",
+            source: "voice",
+            userText: lastUserMessage,
+            emotion: ml.emotion,
+            embedding: ml.embedding,
+        });
+    }
 
     // If OpenRouter key is provided, use OpenRouter
     if (openRouterApiKey) {
@@ -185,7 +231,7 @@ export async function POST(req: Request) {
         if (!reply.trim()) {
             return NextResponse.json({ error: "Empty LLM reply", raw: data }, { status: 502 });
         }
-        return NextResponse.json({ reply, model: data?.model ?? model });
+        return NextResponse.json({ reply, model: data?.model ?? model, mlInsights: mlSummary, ragContext: ragSummary });
     }
 
     // Default: use Google Gemini directly via @google/genai
@@ -222,7 +268,7 @@ export async function POST(req: Request) {
         if (!reply) {
             return NextResponse.json({ error: "Empty LLM reply" }, { status: 502 });
         }
-        return NextResponse.json({ reply, model });
+        return NextResponse.json({ reply, model, mlInsights: mlSummary, ragContext: ragSummary });
     } catch (err) {
         console.error("Gemini voice chat failed", err);
         return NextResponse.json(

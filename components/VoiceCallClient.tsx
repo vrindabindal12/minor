@@ -68,9 +68,31 @@ export default function VoiceCallClient({ counsellor, profile }: { counsellor: C
     const ttsGenRef = useRef(0);
     const inFlightChatRef = useRef<AbortController | null>(null);
     const dgKeepAliveRef = useRef<number | null>(null);
+    const isSpeakingRef = useRef(false);
+    const [isBotSpeaking, setIsBotSpeaking] = useState(false);
+
+    // Ensure AudioContext is resumed on any user interaction (addresses browser autoplay policy)
+    useEffect(() => {
+        const unlock = () => {
+            if (audioCtxRef.current && audioCtxRef.current.state === "suspended") {
+                audioCtxRef.current.resume().catch(() => {});
+            }
+            if (micCtxRef.current && micCtxRef.current.state === "suspended") {
+                micCtxRef.current.resume().catch(() => {});
+            }
+        };
+        window.addEventListener("click", unlock, { passive: true });
+        window.addEventListener("touchstart", unlock, { passive: true });
+        return () => {
+            window.removeEventListener("click", unlock);
+            window.removeEventListener("touchstart", unlock);
+        };
+    }, []);
 
     const stopPlayback = useCallback(() => {
         ttsGenRef.current += 1;
+        isSpeakingRef.current = false;
+        setIsBotSpeaking(false);
         if (ttsWsRef.current && ttsWsRef.current.readyState === WebSocket.OPEN) {
             try { ttsWsRef.current.close(); } catch {}
         }
@@ -102,9 +124,11 @@ export default function VoiceCallClient({ counsellor, profile }: { counsellor: C
         const { ws_url, token, model, tone, description } = await mintRes.json();
         if (myGen !== ttsGenRef.current) return; // user interrupted while minting
 
-        const ctx = audioCtxRef.current ?? new AudioContext({ sampleRate: 24000 });
+        const ctx = audioCtxRef.current ?? new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)({ sampleRate: 24000 });
         audioCtxRef.current = ctx;
-        if (ctx.state === "suspended") await ctx.resume();
+        if (ctx.state === "suspended") {
+            try { await ctx.resume(); } catch {}
+        }
         if (playAtRef.current < ctx.currentTime) playAtRef.current = ctx.currentTime;
 
         // muga expects a [tone] prefix; mulberry uses the description field instead
@@ -145,8 +169,14 @@ export default function VoiceCallClient({ counsellor, profile }: { counsellor: C
                 src.start(playAtRef.current);
                 playAtRef.current += buf.duration;
                 ttsSourcesRef.current.push(src);
+                isSpeakingRef.current = true;
+                setIsBotSpeaking(true);
                 src.onended = () => {
                     ttsSourcesRef.current = ttsSourcesRef.current.filter((x) => x !== src);
+                    if (ttsSourcesRef.current.length === 0) {
+                        isSpeakingRef.current = false;
+                        setIsBotSpeaking(false);
+                    }
                 };
             } else {
                 try {
@@ -305,6 +335,12 @@ export default function VoiceCallClient({ counsellor, profile }: { counsellor: C
 
                     processor.onaudioprocess = (e) => {
                         if (dgWs.readyState !== WebSocket.OPEN) return;
+                        // When bot is speaking through speakers, stream silence to DG to eliminate acoustic echo feedback
+                        if (isSpeakingRef.current) {
+                            const silence = new Int16Array(e.inputBuffer.length);
+                            dgWs.send(silence.buffer);
+                            return;
+                        }
                         const f32 = e.inputBuffer.getChannelData(0);
                         const i16 = new Int16Array(f32.length);
                         for (let i = 0; i < f32.length; i++) {
@@ -337,17 +373,15 @@ export default function VoiceCallClient({ counsellor, profile }: { counsellor: C
                         const text = (msg.transcript || "").trim();
                         if (event === "Update" && text) {
                             setLastUserText(text);
-                            stopPlayback();
                             interimBuf = text;
-                        } else if (event === "EndOfTurn" || event === "EagerEndOfTurn") {
+                        } else if (event === "EndOfTurn") {
+                            // Only trigger on final EndOfTurn (avoids duplicate trigger with EagerEndOfTurn)
                             const final = (text || interimBuf || "").trim();
                             interimBuf = "";
                             if (final) {
                                 stopPlayback();
                                 handleUserTurn(final);
                             }
-                        } else if (event === "StartOfTurn" || event === "TurnResumed") {
-                            stopPlayback();
                         }
                     } else if (msg.type === "Error") {
                         console.error("[voice] dg error:", msg);
@@ -462,12 +496,20 @@ export default function VoiceCallClient({ counsellor, profile }: { counsellor: C
 
             <div className="relative mt-3 flex items-center gap-2 justify-center">
                 {state === "live" ? (
-                    <span className="inline-flex items-center gap-2 rounded-full bg-[var(--peacock-wash)] border border-[var(--peacock-soft)]/50 px-3 py-1 text-[var(--peacock)] text-xs font-semibold">
+                    <span className={`inline-flex items-center gap-2 rounded-full px-3 py-1 text-xs font-semibold transition-colors ${
+                        isBotSpeaking
+                            ? "bg-[var(--saffron-wash)] border border-[var(--saffron-soft)] text-[var(--saffron-ink)]"
+                            : "bg-[var(--peacock-wash)] border border-[var(--peacock-soft)]/50 text-[var(--peacock)]"
+                    }`}>
                         <span className="relative flex h-2 w-2">
-                            <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-[var(--peacock-soft)] opacity-75" />
-                            <span className="relative inline-flex rounded-full h-2 w-2 bg-[var(--peacock)]" />
+                            <span className={`animate-ping absolute inline-flex h-full w-full rounded-full opacity-75 ${
+                                isBotSpeaking ? "bg-[var(--saffron)]" : "bg-[var(--peacock-soft)]"
+                            }`} />
+                            <span className={`relative inline-flex rounded-full h-2 w-2 ${
+                                isBotSpeaking ? "bg-[var(--saffron)]" : "bg-[var(--peacock)]"
+                            }`} />
                         </span>
-                        Live session
+                        {isBotSpeaking ? "Speaking…" : "Listening to you…"}
                     </span>
                 ) : state === "error" ? (
                     <p className="text-[var(--sindoor)] text-sm max-w-xs italic" style={{ fontFamily: "var(--font-display)" }}>

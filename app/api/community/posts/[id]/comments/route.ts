@@ -3,6 +3,7 @@ import { isAuthenticated, fetchAuthQuery, fetchAuthMutation } from "@/lib/auth-s
 import { api } from "@/convex/_generated/api";
 import { Id } from "@/convex/_generated/dataModel";
 import { screenContent, generatePseudonym, CRISIS_HELPLINES } from "@/lib/community-utils";
+import { screenContentML } from "@/lib/local-ml";
 
 export const dynamic = "force-dynamic";
 
@@ -72,7 +73,7 @@ export async function POST(
             );
         }
 
-        const screenResult = screenContent(trimmedContent);
+        const screenResult = await screenContentML(trimmedContent).catch(() => screenContent(trimmedContent));
         if (screenResult.isFlagged && screenResult.isSevereSelfHarm) {
             return NextResponse.json({
                 error: "Your message triggered our safety filters. Please reach out to emergency helplines.",

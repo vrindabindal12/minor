@@ -121,17 +121,30 @@ export default function CommunityClient() {
             return;
         }
 
-        // Run client-side safety screening
-        const screen = screenContent(trimmed);
-        if (screen.helplineTriggered) {
-            setHelplineAlert({
-                message: screen.message || "Please take care of yourself.",
-                helplines: CRISIS_HELPLINES,
-            });
-        }
-
         setIsSubmitting(true);
         try {
+            // Run local ONNX Deep Learning safety & toxicity screening on the server (with regex fallback)
+            let screen = screenContent(trimmed);
+            try {
+                const screenRes = await fetch("/api/community/screen", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ text: trimmed }),
+                });
+                if (screenRes.ok) {
+                    screen = await screenRes.json();
+                }
+            } catch {
+                // Keep client-side regex fallback if offline
+            }
+
+            if (screen.helplineTriggered) {
+                setHelplineAlert({
+                    message: screen.message || "Please take care of yourself.",
+                    helplines: CRISIS_HELPLINES,
+                });
+            }
+
             await createPostMutation({
                 circleId: composerCircleId || selectedCircleId,
                 title: title.trim() || undefined,

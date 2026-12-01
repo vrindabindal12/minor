@@ -17,6 +17,7 @@ import type * as counsellors from "../counsellors.js";
 import type * as dodo from "../dodo.js";
 import type * as http from "../http.js";
 import type * as payments from "../payments.js";
+import type * as rag from "../rag.js";
 import type * as user from "../user.js";
 import type * as webhooks from "../webhooks.js";
 
@@ -36,6 +37,7 @@ declare const fullApi: ApiFromModules<{
   dodo: typeof dodo;
   http: typeof http;
   payments: typeof payments;
+  rag: typeof rag;
   user: typeof user;
   webhooks: typeof webhooks;
 }>;

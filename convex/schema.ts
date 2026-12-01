@@ -56,6 +56,8 @@ export default defineSchema({
         callId: v.id("calls"),
         role: v.union(v.literal("user"), v.literal("bot")),
         text: v.string(),
+        emotion: v.optional(v.string()),
+        emotionScore: v.optional(v.number()),
         ts: v.number(),
     }).index("by_callId_ts", ["callId", "ts"]),
 
@@ -75,6 +77,8 @@ export default defineSchema({
         counsellorSlug: v.string(),
         role: v.union(v.literal("user"), v.literal("assistant")),
         content: v.string(),
+        emotion: v.optional(v.string()),
+        emotionScore: v.optional(v.number()),
         createdAt: v.number(),
     }).index("by_userKey_and_counsellorSlug_and_createdAt", ["userKey", "counsellorSlug", "createdAt"]),
 
@@ -171,4 +175,44 @@ export default defineSchema({
         text: v.string(),
         createdAt: v.number(),
     }).index("by_roomId_and_createdAt", ["roomId", "createdAt"]),
+
+    // RAG Knowledge Base (curated CBT, somatic grounding, crisis & reflective wisdom)
+    knowledgeChunks: defineTable({
+        slug: v.string(),
+        category: v.union(
+            v.literal("cbt"),
+            v.literal("grounding"),
+            v.literal("crisis"),
+            v.literal("relationship"),
+            v.literal("mindfulness"),
+            v.literal("tarot_palmistry"),
+        ),
+        title: v.string(),
+        content: v.string(),
+        embedding: v.array(v.float64()),
+        createdAt: v.number(),
+    })
+        .index("by_slug", ["slug"])
+        .vectorIndex("by_embedding", {
+            vectorField: "embedding",
+            dimensions: 384,
+            filterFields: ["category"],
+        }),
+
+    // RAG Long-Term Semantic User Memory (across chat & voice sessions)
+    userMemories: defineTable({
+        userKey: v.string(),
+        counsellorSlug: v.string(),
+        source: v.union(v.literal("chat"), v.literal("voice")),
+        summary: v.string(),
+        emotion: v.optional(v.string()),
+        embedding: v.array(v.float64()),
+        createdAt: v.number(),
+    })
+        .index("by_userKey_and_createdAt", ["userKey", "createdAt"])
+        .vectorIndex("by_embedding", {
+            vectorField: "embedding",
+            dimensions: 384,
+            filterFields: ["userKey"],
+        }),
 });

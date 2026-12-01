@@ -43,6 +43,7 @@ type Message = {
   content: string;
   createdAt: number;
   kind?: "text" | "voice";
+  insightLabel?: string;
 };
 
 type AudioNote = {
@@ -378,12 +379,24 @@ export default function AiChatClient({
       }
 
       const body = await response.json();
+      const insightParts: string[] = [];
+      if (body.mlInsights?.emotion && body.mlInsights.emotion !== "neutral") {
+        insightParts.push(`Mood: ${body.mlInsights.emotion}`);
+      }
+      if (typeof body.ragContext?.memoriesUsed === "number" && body.ragContext.memoriesUsed > 0) {
+        insightParts.push(`${body.ragContext.memoriesUsed} memory`);
+      }
+      if (Array.isArray(body.ragContext?.knowledgeTitles) && body.ragContext.knowledgeTitles.length > 0) {
+        insightParts.push(body.ragContext.knowledgeTitles[0]);
+      }
+
       const assistantMessage: Message = {
         id: newId("assistant"),
         role: "assistant",
         kind: assistantKindFor(body.text ?? ""),
         content: body.text,
         createdAt: Date.now(),
+        ...(insightParts.length > 0 ? { insightLabel: insightParts.join(" · ") } : {}),
       };
       setMessages((current) => [...current, assistantMessage]);
 
@@ -593,6 +606,11 @@ export default function AiChatClient({
                     ) : (
                       <>
                         <p>{message.content}</p>
+                        {assistant && message.insightLabel && (
+                          <div className="mt-1.5 inline-flex items-center gap-1 rounded-full bg-emerald-50 px-2 py-0.5 text-[10px] font-medium text-emerald-700">
+                            <span>{message.insightLabel}</span>
+                          </div>
+                        )}
                         <div className="mt-1 flex items-center justify-end gap-1 text-[10px] leading-none text-zinc-400">
                           <span>{formatTime(message.createdAt)}</span>
                           <CheckCheck

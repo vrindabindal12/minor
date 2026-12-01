@@ -31,6 +31,7 @@ from pipecat.transports.smallwebrtc.transport import SmallWebRTCTransport
 load_dotenv(override=True)
 
 from rumik_tts import RumikTTSService, RumikTTSSettings
+from local_ml_processor import LocalMLRAGProcessor
 
 # ---------------------------------------------------------------------------
 # Pipecat bug workaround: the JS SDK posts `requestData` (camelCase) but the
@@ -106,9 +107,21 @@ def build_system_prompt(counsellor: dict | None) -> str:
 async def run_bot(transport: BaseTransport, counsellor: dict | None = None):
     logger.info("Starting bot")
 
+    deepgram_api_key = os.getenv("DEEPGRAM_API_KEY")
+    if not deepgram_api_key:
+        raise ValueError("DEEPGRAM_API_KEY environment variable is required")
+
+    silk_api_key = os.getenv("SILK_API_KEY")
+    if not silk_api_key:
+        raise ValueError("SILK_API_KEY environment variable is required")
+
+    openrouter_api_key = os.getenv("OPENROUTER_API_KEY")
+    if not openrouter_api_key:
+        raise ValueError("OPENROUTER_API_KEY environment variable is required")
+
     # multilingual Flux transcribes Hinglish code-mix
     stt = DeepgramFluxSTTService(
-        api_key=os.getenv("DEEPGRAM_API_KEY"),
+        api_key=deepgram_api_key,
         settings=DeepgramFluxSTTService.Settings(
             model="flux-general-multi",
         ),
@@ -117,7 +130,7 @@ async def run_bot(transport: BaseTransport, counsellor: dict | None = None):
     aiohttp_session = aiohttp.ClientSession()
 
     tts = RumikTTSService(
-        api_key=os.getenv("SILK_API_KEY"),
+        api_key=silk_api_key,
         aiohttp_session=aiohttp_session,
         base_url=os.getenv("SILK_BASE_URL", "https://silk-api.rumik.ai"),
         settings=RumikTTSSettings(
@@ -129,7 +142,7 @@ async def run_bot(transport: BaseTransport, counsellor: dict | None = None):
     )
 
     llm = OpenRouterCerebrasLLMService(
-        api_key=os.getenv("OPENROUTER_API_KEY"),
+        api_key=openrouter_api_key,
         providers=[p.strip() for p in os.getenv("OPENROUTER_PROVIDER", "Cerebras").split(",") if p.strip()],
         settings=OpenRouterCerebrasLLMService.Settings(
             model=os.getenv("OPENROUTER_MODEL", "z-ai/glm-4.7"),
@@ -145,10 +158,13 @@ async def run_bot(transport: BaseTransport, counsellor: dict | None = None):
         ),
     )
 
+    ml_rag_processor = LocalMLRAGProcessor()
+
     pipeline = Pipeline([
         transport.input(),
         stt,
         user_aggregator,
+        ml_rag_processor,
         llm,
         tts,
         transport.output(),
